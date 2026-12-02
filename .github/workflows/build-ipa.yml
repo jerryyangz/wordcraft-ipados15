@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15   # verified available on this account
+    runs-on: macos-15-intel   # Intel x64 runner, avoids arm64 capacity crunch
     timeout-minutes: 30
 
     steps:

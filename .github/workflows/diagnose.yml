@@ -1,0 +1,8 @@
+name: Diagnose runner
+on:
+  workflow_dispatch:
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "ubuntu runner works"; sw_vers 2>/dev/null || uname -a

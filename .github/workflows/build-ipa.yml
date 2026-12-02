@@ -1,0 +1,118 @@
+name: Build WordCraft IPA for iPadOS 15.1
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: macos-14   # Xcode 15.x, IPHONEOS SDK available
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          lfs: true
+
+      # The web bundle contains a 68 MB wasm binary that cannot be committed
+      # through the text-only MCP API. Fetch the official static build from the
+      # upstream release instead. index.html references its own hashed assets,
+      # so replacing the whole folder keeps everything consistent.
+      - name: Fetch official WordCraft web bundle
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o /tmp/wordcraft-web.zip \
+            https://github.com/storytold/wordcraft/releases/download/v0.19.1/wordcraft-web-0.19.1.zip
+          unzip -q /tmp/wordcraft-web.zip -d /tmp/wcweb
+          rm -rf web
+          mv /tmp/wcweb/wordcraft-web-0.19.1 web
+          test -f web/index.html
+          du -sh web
+
+      - name: Show toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      # xcodegen generates the .xcodeproj from project.yml.
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate --use-cache
+
+      # Build unsigned .app. We sign ad-hoc afterwards; the user re-signs with
+      # their own Apple ID via Sideloadly anyway.
+      - name: Build app (device, arm64)
+        run: |
+          xcodebuild \
+            -project CraftShell.xcodeproj \
+            -scheme CraftShell \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            IPHONEOS_DEPLOYMENT_TARGET=15.1 \
+            ONLY_ACTIVE_ARCH=NO \
+            clean build
+
+      - name: Locate built .app
+        id: app
+        run: |
+          APP="$(find build/DerivedData/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' -type d | head -1)"
+          if [ -z "$APP" ]; then echo "No .app produced"; exit 1; fi
+          echo "path=$APP" >> "$GITHUB_OUTPUT"
+          echo "Found: $APP"
+          du -sh "$APP"
+
+      # Ad-hoc sign so the bundle is internally consistent (entitlements,
+      # CodeResources). This IPA still must be re-signed by the user with a
+      # personal certificate before installing on a non-jailbroken device.
+      - name: Ad-hoc codesign
+        run: |
+          APP="${{ steps.app.outputs.path }}"
+          codesign --force --deep --sign - \
+            --identifier com.artcraft.wordcraft.ios15 \
+            "$APP"
+          codesign -vv --deep --strict "$APP" || true
+
+      - name: Package IPA
+        run: |
+          APP="${{ steps.app.outputs.path }}"
+          mkdir -p build/Payload
+          cp -R "$APP" build/Payload/
+          cd build
+          zip -qry WordCraft-iPadOS15.ipa Payload
+          shasum -a 256 WordCraft-iPadOS15.ipa | tee WordCraft-iPadOS15.ipa.sha256
+          ls -lh WordCraft-iPadOS15.ipa
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: WordCraft-iPadOS15
+          path: |
+            build/WordCraft-iPadOS15.ipa
+            build/WordCraft-iPadOS15.ipa.sha256
+          retention-days: 90
+          compression-level: 0
+
+      # Publish the IPA as a release asset so it can be downloaded without
+      # signing in to GitHub Actions (the MCP connector can reach releases).
+      - name: Publish IPA to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create ipados15-auto \
+            build/WordCraft-iPadOS15.ipa build/WordCraft-iPadOS15.ipa.sha256 \
+            --title "WordCraft iPadOS 15.1 build (auto)" \
+            --notes "ObjC shell + upstream WebAssembly bundle. Re-sign with Sideloadly before installing." || \
+          gh release upload ipados15-auto \
+            build/WordCraft-iPadOS15.ipa build/WordCraft-iPadOS15.ipa.sha256 --clobber

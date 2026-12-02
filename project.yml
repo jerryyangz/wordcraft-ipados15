@@ -1,0 +1,54 @@
+name: CraftShell
+options:
+  deploymentTarget:
+    iOS: "15.1"
+  bundleIdPrefix: com.artcraft
+  createIntermediateGroups: true
+
+settings:
+  PRODUCT_BUNDLE_IDENTIFIER: com.artcraft.wordcraft.ios15
+  MARKETING_VERSION: "1.0"
+  CURRENT_PROJECT_VERSION: "1"
+  IPHONEOS_DEPLOYMENT_TARGET: "15.1"
+  TARGETED_DEVICE_FAMILY: "2"
+  CODE_SIGN_STYLE: Manual
+  CODE_SIGN_IDENTITY: ""
+  DEVELOPMENT_TEAM: ""
+  CODE_SIGNING_ALLOWED: NO
+  CODE_SIGNING_REQUIRED: NO
+  SWIFT_VERSION: "5.0"
+  CLANG_ENABLE_MODULES: YES
+  CLANG_ENABLE_OBJC_ARC: YES
+  ENABLE_BITCODE: NO
+  GENERATE_INFOPLIST_FILE: NO
+  INFOPLIST_FILE: Info.plist
+  ALWAYS_SEARCH_USER_PATHS: NO
+  SDKROOT: iphoneos
+  SUPPORTED_PLATFORMS: iphoneos
+  VALID_ARCHS: arm64
+  ARCHS: arm64
+  ONLY_ACTIVE_ARCH: NO
+  GCC_OPTIMIZATION_LEVEL: s
+  SWIFT_OPTIMIZATION_LEVEL: "-O"
+
+targets:
+  CraftShell:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.1"
+    sources:
+      - path: shell
+        type: group
+    resources:
+      - path: web
+        type: folder
+    settings:
+      PRODUCT_NAME: WordCraft
+      PRODUCT_BUNDLE_IDENTIFIER: com.artcraft.wordcraft.ios15
+      INFOPLIST_FILE: Info.plist
+      CODE_SIGNING_ALLOWED: NO
+      CODE_SIGNING_REQUIRED: NO
+      CODE_SIGN_IDENTITY: ""
+      DEVELOPMENT_TEAM: ""
+      TARGETED_DEVICE_FAMILY: "2"
+      IPHONEOS_DEPLOYMENT_TARGET: "15.1"

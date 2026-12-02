@@ -5,7 +5,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-latest   # GitHub-hosted macOS runner with Xcode
+    runs-on: macos-13   # GitHub-hosted macOS runner with Xcode
     timeout-minutes: 30
 
     steps:

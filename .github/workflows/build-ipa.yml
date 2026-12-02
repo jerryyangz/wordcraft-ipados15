@@ -2,11 +2,6 @@ name: Build WordCraft IPA for iPadOS 15.1
 
 on:
   workflow_dispatch:
-  push:
-    branches: [ main ]
-
-permissions:
-  contents: write
 
 jobs:
   build:

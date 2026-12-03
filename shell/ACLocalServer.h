@@ -22,6 +22,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Root directory served (Bundle.app/web).
 @property (nonatomic, readonly, copy) NSString *rootPath;
 
+/// Whether the accept loop is currently running (read-only to clients).
+@property (nonatomic, readonly, assign) BOOL running;
+
 + (instancetype)sharedServer;
 
 /// Starts the accept loop. Safe to call more than once (no-op after first success).

@@ -20,7 +20,7 @@
 @property (nonatomic, assign) int listenFD;
 @property (nonatomic, strong) dispatch_queue_t acceptQueue;
 @property (nonatomic, strong) dispatch_source_t acceptSource;
-@property (nonatomic, assign) BOOL running;
+@property (nonatomic, readwrite, assign) BOOL running;
 @end
 
 @implementation ACLocalServer

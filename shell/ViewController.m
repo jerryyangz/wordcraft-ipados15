@@ -14,11 +14,12 @@
 #import <WebKit/WebKit.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 
-@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler>
+@interface ViewController () <WKNavigationDelegate, WKUIDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate>
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIView *loadingView;
 @property (nonatomic, strong) UILabel *diagLabel;
+@property (nonatomic, copy) void (^openPanelCompletion)(NSArray<NSURL *> * _Nullable URLs);
 @end
 
 @implementation ViewController
@@ -230,6 +231,53 @@ static NSString * const kGLProbeScript = @"(function () {"
 - (void)webViewWebContentProcessDidTerminate:(WKWebView *)webView {
     NSLog(@"[CraftShell] WebContent terminated (jetsam?)");
     [webView reload];
+}
+
+#pragma mark - WKUIDelegate (native file open panel)
+
+// WKWebView on iOS does not show a file picker for <input type="file"> unless
+// the host app implements this delegate method. WordCraft's "Browse..." button
+// is exactly such an input, so without it the tap does nothing.
+- (void)webView:(WKWebView *)webView
+runOpenPanelWithParameters:(WKOpenPanelParameters *)parameters
+initiatedByFrame:(WKFrameInfo *)frame
+completionHandler:(void (^)(NSArray<NSURL *> * _Nullable URLs))completionHandler {
+    NSLog(@"[CraftShell] open panel: multi=%d dirs=%d",
+          parameters.allowsMultipleSelection, parameters.allowsDirectories);
+    self.openPanelCompletion = completionHandler;
+
+    UIDocumentPickerViewController *picker;
+    if (@available(iOS 14.0, *)) {
+        // asCopy gives the web view a temp file it can read without
+        // security-scoped URL handling.
+        NSMutableArray<UTType *> *types = [NSMutableArray arrayWithObjects:
+                                          UTTypeItem, UTTypeData, UTTypeContent,
+                                          UTTypeText, UTTypePlainText, nil];
+        picker = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:types
+                                                                            asCopy:YES];
+    } else {
+        picker = [[UIDocumentPickerViewController alloc]
+                  initWithDocumentTypes:@[@"public.item"] inMode:UIDocumentPickerModeImport];
+    }
+    picker.allowsMultipleSelection = parameters.allowsMultipleSelection;
+    picker.delegate = self;
+    picker.modalPresentationStyle = UIModalPresentationPageSheet;
+    [self presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)documentPicker:(UIDocumentPickerViewController *)controller
+didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    void (^done)(NSArray<NSURL *> * _Nullable) = self.openPanelCompletion;
+    self.openPanelCompletion = nil;
+    [controller dismissViewControllerAnimated:YES completion:nil];
+    if (done) done(urls);
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    void (^done)(NSArray<NSURL *> * _Nullable) = self.openPanelCompletion;
+    self.openPanelCompletion = nil;
+    [controller dismissViewControllerAnimated:YES completion:nil];
+    if (done) done(nil);
 }
 
 #pragma mark - WKScriptMessageHandler (blob download → Files)

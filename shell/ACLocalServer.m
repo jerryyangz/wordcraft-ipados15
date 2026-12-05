@@ -203,23 +203,19 @@
     BOOL isDir = NO;
     if (![[NSFileManager defaultManager] fileExistsAtPath:candidate isDirectory:&isDir]) {
         [self sendStatus:404 reason:@"Not Found" fd:fd body:nil headers:nil];
+        [self logRequest:method path:rawPath status:404 bytes:0];
         close(fd); return;
     }
     if (isDir) candidate = [candidate stringByAppendingPathComponent:@"index.html"];
 
-    NSData *data = [NSData dataWithContentsOfFile:candidate];
-    if (!data) {
-        [self sendStatus:404 reason:@"Not Found" fd:fd body:nil headers:nil];
-        close(fd); return;
-    }
-
+    NSDictionary *attrs = [[NSFileManager defaultManager] attributesOfItemAtPath:candidate error:nil];
+    unsigned long long fileSize = [attrs[NSFileSize] unsignedLongLongValue];
     NSString *mime = [self mimeTypeForPath:candidate];
-    NSUInteger length = data.length;
-    NSUInteger start = 0;
-    NSUInteger end = length ? length - 1 : 0;
-    BOOL partial = NO;
 
-    // Parse Range header (WebKit uses this for large WASM files).
+    // Parse Range header (WebKit uses concurrent Range requests for WASM streaming).
+    unsigned long long start = 0;
+    unsigned long long end = fileSize ? fileSize - 1 : 0;
+    BOOL partial = NO;
     NSString *rangeHeader = [self headerValueForKey:@"Range" inHead:head];
     if (rangeHeader && [rangeHeader hasPrefix:@"bytes="]) {
         NSString *spec = [rangeHeader substringFromIndex:6];
@@ -232,20 +228,18 @@
                 NSString *bStr = ab[1];
                 BOOL validStart = YES;
                 if (a.length > 0) {
-                    start = (NSUInteger)[a longLongValue];
-                    if (start >= length) validStart = NO;
+                    start = (unsigned long long)[a longLongValue];
+                    if (start >= fileSize) validStart = NO;
                 } else {
-                    // suffix range: bytes=-N
-                    NSUInteger suffix = (NSUInteger)[bStr longLongValue];
-                    start = (length > suffix) ? (length - suffix) : 0;
-                    end = length ? length - 1 : 0;
-                    validStart = YES;
+                    unsigned long long suffix = (unsigned long long)[bStr longLongValue];
+                    start = (fileSize > suffix) ? (fileSize - suffix) : 0;
+                    end = fileSize ? fileSize - 1 : 0;
                     bStr = nil;
                 }
                 if (validStart) {
                     if (bStr.length > 0) {
-                        NSUInteger reqEnd = (NSUInteger)[bStr longLongValue];
-                        if (reqEnd >= length) reqEnd = length - 1;
+                        unsigned long long reqEnd = (unsigned long long)[bStr longLongValue];
+                        if (reqEnd >= fileSize) reqEnd = fileSize - 1;
                         end = MAX(start, reqEnd);
                     }
                     partial = YES;
@@ -254,37 +248,54 @@
         }
     }
 
-    NSMutableData *response = [NSMutableData data];
+    unsigned long long contentLength = partial ? (end - start + 1) : fileSize;
+    BOOL isHEAD = [method isEqualToString:@"HEAD"];
+
+    // CORS header is REQUIRED: index.html uses ES modules + crossorigin="anonymous"
+    // modulepreload. Without ACAO the module graph is blocked -> blank page.
+    NSMutableString *h = [NSMutableString string];
     if (partial) {
-        NSData *slice = [data subdataWithRange:NSMakeRange(start, end - start + 1)];
-        NSString *status = [NSString stringWithFormat:
-                            @"HTTP/1.1 206 Partial Content\r\n"
-                            @"Content-Type: %@\r\n"
-                            @"Content-Length: %lu\r\n"
-                            @"Content-Range: bytes %lu-%lu/%lu\r\n"
-                            @"Accept-Ranges: bytes\r\n"
-                            @"Cache-Control: no-store\r\n"
-                            @"Connection: close\r\n\r\n",
-                            mime,
-                            (unsigned long)([method isEqualToString:@"HEAD"] ? 0 : slice.length),
-                            (unsigned long)start, (unsigned long)end, (unsigned long)length];
-        [response appendData:[status dataUsingEncoding:NSUTF8StringEncoding]];
-        if (![method isEqualToString:@"HEAD"]) [response appendData:slice];
+        [h appendFormat:@"HTTP/1.1 206 Partial Content\r\n"
+                        @"Content-Type: %@\r\n"
+                        @"Content-Length: %llu\r\n"
+                        @"Content-Range: bytes %llu-%llu/%llu\r\n"
+                        @"Accept-Ranges: bytes\r\n",
+                        mime, (unsigned long long)(isHEAD ? 0 : contentLength),
+                        start, end, fileSize];
     } else {
-        NSString *status = [NSString stringWithFormat:
-                            @"HTTP/1.1 200 OK\r\n"
-                            @"Content-Type: %@\r\n"
-                            @"Content-Length: %lu\r\n"
-                            @"Accept-Ranges: bytes\r\n"
-                            @"Cache-Control: no-store\r\n"
-                            @"Connection: close\r\n\r\n",
-                            mime,
-                            (unsigned long)([method isEqualToString:@"HEAD"] ? 0 : length)];
-        [response appendData:[status dataUsingEncoding:NSUTF8StringEncoding]];
-        if (![method isEqualToString:@"HEAD"]) [response appendData:data];
+        [h appendFormat:@"HTTP/1.1 200 OK\r\n"
+                        @"Content-Type: %@\r\n"
+                        @"Content-Length: %llu\r\n"
+                        @"Accept-Ranges: bytes\r\n",
+                        mime, (unsigned long long)(isHEAD ? 0 : contentLength)];
+    }
+    [h appendString:@"Access-Control-Allow-Origin: *\r\n"
+                    @"Cache-Control: no-store\r\n"
+                    @"Connection: close\r\n\r\n"];
+    if (![self writeAll:[h dataUsingEncoding:NSUTF8StringEncoding] fd:fd]) {
+        close(fd); return;
     }
 
-    [self writeAll:response fd:fd];
+    // Stream the file in 64 KB chunks. Never load the whole 68 MB wasm into
+    // memory: concurrent Range requests each doing dataWithContentsOfFile
+    // exhausted WebContent memory and caused a reload loop / white screen.
+    if (!isHEAD && contentLength > 0) {
+        NSFileHandle *fh = [NSFileHandle fileHandleForReadingAtPath:candidate];
+        [fh seekToFileOffset:start];
+        unsigned long long remaining = contentLength;
+        const unsigned long long chunk = 64 * 1024;
+        while (remaining > 0) {
+            NSUInteger want = (NSUInteger)MIN(remaining, chunk);
+            @autoreleasepool {
+                NSData *piece = [fh readDataOfLength:want];
+                if (piece.length == 0) break;
+                if (![self writeAll:piece fd:fd]) break;
+                remaining -= piece.length;
+            }
+        }
+        [fh closeFile];
+    }
+    [self logRequest:method path:rawPath status:(partial ? 206 : 200) bytes:(NSUInteger)contentLength];
     close(fd);
 }
 
@@ -356,6 +367,29 @@
     if ([ext isEqualToString:@"woff"])  return @"font/woff";
     if ([ext isEqualToString:@"ttf"])   return @"font/ttf";
     return @"application/octet-stream";
+}
+
+- (void)logRequest:(NSString *)method path:(NSString *)path status:(int)status bytes:(NSUInteger)bytes {
+    NSString *line = [NSString stringWithFormat:@"%@ %@ -> %d (%lu bytes)",
+                      method, path, status, (unsigned long)bytes];
+    NSLog(@"[CraftShell] %@", line);
+    static NSObject *lock = nil;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ lock = [NSObject new]; });
+    @synchronized (lock) {
+        NSArray *paths = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES);
+        NSString *doc = paths.firstObject ?: NSTemporaryDirectory();
+        NSString *logPath = [doc stringByAppendingPathComponent:@"craft-server.log"];
+        NSString *entry = [NSString stringWithFormat:@"%@ %@\n", [NSDate date], line];
+        NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:logPath];
+        if (fh) {
+            [fh seekToEndOfFile];
+            [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
+            [fh closeFile];
+        } else {
+            [[entry dataUsingEncoding:NSUTF8StringEncoding] writeToFile:logPath atomically:YES];
+        }
+    }
 }
 
 @end

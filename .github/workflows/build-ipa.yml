@@ -31,6 +31,12 @@ jobs:
           test -f web/index.html
           du -sh web
 
+      # wasm-bindgen's __wbg_at helper calls Array/TypedArray.prototype.at(),
+      # which only exists in Safari/iPadOS 15.4+.  Without this polyfill the
+      # WASM loads but startup throws a TypeError and the app stays blank.
+      - name: Patch web index for iPadOS 15
+        run: python3 patch_index.py
+
       - name: Show toolchain
         run: |
           xcodebuild -version

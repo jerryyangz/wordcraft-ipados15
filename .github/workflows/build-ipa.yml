@@ -7,6 +7,8 @@ jobs:
   build:
     runs-on: macos-15-intel   # Intel x64 runner, avoids arm64 capacity crunch
     timeout-minutes: 30
+    permissions:
+      contents: write         # required to publish the IPA as a Release asset
 
     steps:
       - name: Checkout
@@ -67,6 +69,20 @@ jobs:
           echo "Found: $APP"
           du -sh "$APP"
 
+      # XcodeGen does not reliably add the folder reference to the Copy Bundle
+      # Resources phase (observed: no CpResource step, empty web/ in the app).
+      # Copy the web bundle in explicitly right before signing so it is present
+      # and gets sealed into CodeResources.
+      - name: Inject web bundle into app
+        run: |
+          APP="${{ steps.app.outputs.path }}"
+          rm -rf "$APP/web"
+          cp -R web "$APP/web"
+          test -f "$APP/web/index.html"
+          echo "web bundle injected:"
+          du -sh "$APP/web"
+          find "$APP/web" -type f | wc -l
+
       # Ad-hoc sign so the bundle is internally consistent (entitlements,
       # CodeResources). This IPA still must be re-signed by the user with a
       # personal certificate before installing on a non-jailbroken device.
@@ -81,12 +97,17 @@ jobs:
       - name: Package IPA
         run: |
           APP="${{ steps.app.outputs.path }}"
+          # Guard: never ship an IPA without the web/wasm bundle.
+          test -f "$APP/web/index.html" || { echo "FATAL: web/index.html missing from app"; exit 1; }
+          test -n "$(find "$APP/web" -name '*.wasm' -print -quit)" || { echo "FATAL: no wasm in web bundle"; exit 1; }
           mkdir -p build/Payload
           cp -R "$APP" build/Payload/
           cd build
           zip -qry WordCraft-iPadOS15.ipa Payload
           shasum -a 256 WordCraft-iPadOS15.ipa | tee WordCraft-iPadOS15.ipa.sha256
           ls -lh WordCraft-iPadOS15.ipa
+          echo "IPA size must exceed 10 MB (wasm bundle):"
+          test "$(stat -f%z WordCraft-iPadOS15.ipa)" -gt 10000000 || { echo "FATAL: IPA too small"; exit 1; }
 
       - name: Upload IPA
         uses: actions/upload-artifact@v4

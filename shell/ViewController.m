@@ -18,6 +18,7 @@
 @property (nonatomic, strong) WKWebView *webView;
 @property (nonatomic, strong) UILabel *statusLabel;
 @property (nonatomic, strong) UIView *loadingView;
+@property (nonatomic, strong) UILabel *diagLabel;
 @end
 
 @implementation ViewController
@@ -61,8 +62,24 @@ static NSString * const kInjectionScript = @"(function () {"
     "      });"
     "    }).catch(function (err) { console.error('Craft export failed', err); });"
     "  }, true);"
+    "  function diag(tag, msg) {"
+    "    try { window.webkit.messageHandlers.ccDiag.postMessage(tag + ': ' + msg); } catch (e) {}"
+    "  }"
     "  window.addEventListener('error', function (e) {"
-    "    console.error('Craft page error: ' + e.message);"
+    "    diag('JS_ERROR', (e.message || '?') + ' @' + (e.filename || '?') + ':' + (e.lineno || '?'));"
+    "  });"
+    "  window.addEventListener('unhandledrejection', function (e) {"
+    "    var r = e.reason; diag('REJECT', (r && (r.message || r.toString())) || '?');"
+    "  });"
+    "  window.addEventListener('load', function () {"
+    "    setTimeout(function () {"
+    "      diag('STATE', 'wasmBindings=' + (!!window.wasmBindings)"
+    "        + ' canvas=' + (!!document.getElementById('wordcraft_canvas'))"
+    "        + ' webgl=' + (function(){ try {"
+    "            var c=document.createElement('canvas');"
+    "            return !!(c.getContext('webgl2')||c.getContext('webgl'));"
+    "          } catch(e){ return 'err'; } })());"
+    "    }, 6000);"
     "  });"
     "})();";
 
@@ -90,6 +107,7 @@ static NSString * const kGLProbeScript = @"(function () {"
                                                forMainFrameOnly:NO];
     [config.userContentController addUserScript:script];
     [config.userContentController addScriptMessageHandler:self name:@"ccDownload"];
+    [config.userContentController addScriptMessageHandler:self name:@"ccDiag"];
 
     // Encourage desktop-class UA so eframe enables full keyboard/shortcut support on iPad.
     config.applicationNameForUserAgent = @"Version/17.0 Safari/605.1.15";
@@ -163,6 +181,35 @@ static NSString * const kGLProbeScript = @"(function () {"
     }];
 }
 
+
+- (void)appendDiag:(NSString *)text {
+    dispatch_async(dispatch_get_main_queue(), ^{
+        if (!self.diagLabel) {
+            UILabel *d = [[UILabel alloc] initWithFrame:CGRectZero];
+            d.translatesAutoresizingMaskIntoConstraints = NO;
+            d.font = [UIFont fontWithName:@"Menlo" size:10];
+            d.textColor = [UIColor whiteColor];
+            d.backgroundColor = [[UIColor blackColor] colorWithAlphaComponent:0.72];
+            d.numberOfLines = 0;
+            d.lineBreakMode = NSLineBreakByWordWrapping;
+            [self.view addSubview:d];
+            self.diagLabel = d;
+            [NSLayoutConstraint activateConstraints:@[
+                [d.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor constant:8],
+                [d.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor constant:-8],
+                [d.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-8],
+            ]];
+        }
+        NSString *cur = self.diagLabel.text ?: @"";
+        // Keep only last few lines to avoid covering the app.
+        NSMutableArray *lines = [NSMutableArray arrayWithArray:[cur componentsSeparatedByString:@"\n"]];
+        [lines addObject:text];
+        while (lines.count > 4) [lines removeObjectAtIndex:0];
+        self.diagLabel.text = [lines componentsJoinedByString:@"\n"];
+        [self.view bringSubviewToFront:self.diagLabel];
+    });
+}
+
 #pragma mark - WKNavigationDelegate
 
 - (void)webView:(WKWebView *)webView didFinishNavigation:(WKNavigation *)navigation {
@@ -189,6 +236,12 @@ static NSString * const kGLProbeScript = @"(function () {"
 
 - (void)userContentController:(WKUserContentController *)userContentController
       didReceiveScriptMessage:(WKScriptMessage *)message {
+    if ([message.name isEqualToString:@"ccDiag"]) {
+        NSString *text = [message.body isKindOfClass:[NSString class]] ? message.body : @"?";
+        NSLog(@"[CraftShell][Diag] %@", text);
+        [self appendDiag:text];
+        return;
+    }
     if (![message.name isEqualToString:@"ccDownload"]) return;
     NSDictionary *payload = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
     NSString *name = payload[@"name"] ?: @"export.bin";
